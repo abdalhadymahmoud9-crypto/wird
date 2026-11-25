@@ -1,56 +1,105 @@
 # Wird runtime gate test on a real Android 14 emulator.
-# Manual trigger only. No third-party actions: only GitHub-owned actions,
-# pinned to full commit SHAs. No secrets are used or needed.
+# Manual trigger only. Only GitHub-owned actions, pinned to full commit SHAs.
+# No secrets are used or needed.
+#
+# Environment design (postmortem of runs 1-3 + review):
+# - HERMETIC user-writable SDK at /home/runner/wird-sdk: no writes to the
+#   root-owned preinstalled SDK, no recursive chmod, no permission games.
+#   The ONLY sudo in this workflow is the KVM udev rule (writes /etc/udev).
+# - KVM is REQUIRED and checked in preflight: this is a bounded
+#   hardware-accelerated route; without KVM the run fails in seconds
+#   instead of burning minutes on software emulation.
+# - Preflight only asserts what cannot be installed later (java, kvm,
+#   curl, unzip). SDK tools are verified AFTER their install step.
+# - The APK is built BEFORE the SDK bootstrap downloads (~1.5 GB).
 name: wird-runtime-test
 on: [workflow_dispatch]
 
 permissions:
   contents: read
 
+env:
+  USER_SDK: /home/runner/wird-sdk
+  ANDROID_SDK_HOME: /home/runner/wird-android
+  ANDROID_USER_HOME: /home/runner/wird-android
+  ANDROID_EMULATOR_HOME: /home/runner/wird-android
+  ANDROID_AVD_HOME: /home/runner/wird-android/avd
+
 jobs:
   runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      ANDROID_USER_HOME: /home/runner/wird-android
-      ANDROID_EMULATOR_HOME: /home/runner/wird-android
-      ANDROID_AVD_HOME: /home/runner/wird-android/avd
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Unpack source
-        run: tar xzf 2-wird-src.tar.gz --exclude='./.github' --exclude='.github'
-
-      - name: Enable KVM
         run: |
+          tar xzf 2-wird-src.tar.gz --exclude='./.github' --exclude='.github'
+          cp overlay/emulator-test.sh ci/emulator-test.sh
+          chmod +x gradlew ci/emulator-test.sh
+          ls -l gradlew ci/emulator-test.sh
+
+      - name: Preflight (host requirements only)
+        run: |
+          set -e
+          JAVA_MAJOR=$(java -version 2>&1 | head -1 | grep -oE '"[0-9]+' | tr -d '"')
+          echo "java major: $JAVA_MAJOR"
+          [ "${JAVA_MAJOR:-0}" -ge 17 ] || { echo "PREFLIGHT FAIL: need Java 17+"; exit 1; }
+          command -v curl >/dev/null || { echo "PREFLIGHT FAIL: curl missing"; exit 1; }
+          command -v unzip >/dev/null || { echo "PREFLIGHT FAIL: unzip missing"; exit 1; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          sudo udevadm control --reload-rules || true
+          [ -e /dev/kvm ] || { echo "PREFLIGHT FAIL: /dev/kvm unavailable; this route requires hardware acceleration"; exit 1; }
+          echo "KVM: available"
+          mkdir -p "$ANDROID_AVD_HOME"
 
-      - name: Install Android 34 system image
-        run: |
-          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis;x86_64"
-
-      - name: Create and boot emulator
-        run: |
-          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-          ls -ld /home/runner "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n wird -k "system-images;android-34;google_apis;x86_64" -d pixel_6 -f
-          nohup "$ANDROID_HOME/emulator/emulator" -avd wird -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
-          adb wait-for-device
-          for i in $(seq 1 60); do
-            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ] && break
-            sleep 5
-          done
-          adb shell getprop sys.boot_completed
-
-      - name: Build APK
+      - name: Build APK (before any large download)
         run: ./gradlew assembleDebug --no-daemon
 
+      - name: Bootstrap user-writable Android SDK
+        run: |
+          set -e
+          mkdir -p "$USER_SDK/cmdline-tools"
+          curl -sSL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdtools.zip -d "$USER_SDK/cmdline-tools"
+          mv "$USER_SDK/cmdline-tools/cmdline-tools" "$USER_SDK/cmdline-tools/latest"
+          SM="$USER_SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --sdk_root="$USER_SDK" --licenses >/dev/null || true
+          "$SM" --sdk_root="$USER_SDK" "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+
+      - name: Verify SDK tools
+        run: |
+          set -e
+          for t in cmdline-tools/latest/bin/sdkmanager cmdline-tools/latest/bin/avdmanager platform-tools/adb emulator/emulator; do
+            if [ -x "$USER_SDK/$t" ]; then echo "ok: $t"; else echo "FAIL: missing $USER_SDK/$t"; exit 1; fi
+          done
+
+      - name: Create AVD
+        run: |
+          DEVICE=pixel_6
+          "$USER_SDK/cmdline-tools/latest/bin/avdmanager" list device | grep -q '"pixel_6"' || DEVICE=pixel
+          echo "using device profile: $DEVICE"
+          echo no | "$USER_SDK/cmdline-tools/latest/bin/avdmanager" create avd -n wird -k "system-images;android-34;google_apis;x86_64" -d "$DEVICE" -f
+          ls -la "$ANDROID_AVD_HOME"
+          [ -f "$ANDROID_AVD_HOME/wird.ini" ] && [ -d "$ANDROID_AVD_HOME/wird.avd" ] || { echo "FAIL: AVD not created in expected ANDROID_AVD_HOME"; exit 1; }
+
+      - name: Boot emulator
+        run: |
+          nohup "$USER_SDK/emulator/emulator" -avd wird -no-window -no-audio -no-boot-anim -no-snapshot-save -gpu swiftshader_indirect -accel on > /tmp/emulator.log 2>&1 &
+          ADB="$USER_SDK/platform-tools/adb"
+          "$ADB" wait-for-device
+          BOOTED=""
+          for i in $(seq 1 72); do
+            BOOTED=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
+            [ "$BOOTED" = "1" ] && break
+            sleep 5
+          done
+          [ "$BOOTED" = "1" ] || { echo "FAIL: emulator did not boot in 6 minutes"; tail -50 /tmp/emulator.log; exit 1; }
+          echo "emulator booted"
+
       - name: Run runtime gate test
-        run: bash ci/emulator-test.sh
+        run: ADB="$USER_SDK/platform-tools/adb" bash ci/emulator-test.sh
 
       - name: Emulator log on failure
         if: failure()
