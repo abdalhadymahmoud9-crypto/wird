@@ -11,6 +11,10 @@ jobs:
   runtime:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ANDROID_USER_HOME: /home/runner/wird-android
+      ANDROID_EMULATOR_HOME: /home/runner/wird-android
+      ANDROID_AVD_HOME: /home/runner/wird-android/avd
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -31,7 +35,8 @@ jobs:
 
       - name: Create and boot emulator
         run: |
-          mkdir -p ~/.android
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          ls -ld /home/runner "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n wird -k "system-images;android-34;google_apis;x86_64" -d pixel_6 -f
           nohup "$ANDROID_HOME/emulator/emulator" -avd wird -no-window -no-audio -no-snapshot-save -gpu swiftshader_indirect > /tmp/emulator.log 2>&1 &
           adb wait-for-device
@@ -46,6 +51,10 @@ jobs:
 
       - name: Run runtime gate test
         run: bash ci/emulator-test.sh
+
+      - name: Emulator log on failure
+        if: failure()
+        run: tail -n 60 /tmp/emulator.log || true
 
       - name: Upload runtime evidence
         if: always()
