@@ -75,6 +75,7 @@ jobs:
           command -v unzip >/dev/null || { echo "PREFLIGHT FAIL: unzip missing"; exit 1; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true   # apply the rule to the existing node
           [ -e /dev/kvm ] || { echo "PREFLIGHT FAIL: /dev/kvm unavailable; this route requires hardware acceleration"; exit 1; }
           echo "KVM: available"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -165,16 +166,19 @@ jobs:
           ANDROID_HOME: ${{ env.USER_SDK }}
           ANDROID_SDK_ROOT: ${{ env.USER_SDK }}
         run: |
-          nohup "$USER_SDK/emulator/emulator" -avd wird -no-window -no-audio -no-boot-anim -no-snapshot-save -gpu swiftshader_indirect -accel on > /tmp/emulator.log 2>&1 &
+          sudo chmod 666 /dev/kvm || true
+          nohup "$USER_SDK/emulator/emulator" -avd wird -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader_indirect -accel on > /tmp/emulator.log 2>&1 &
           ADB="$USER_SDK/platform-tools/adb"
-          "$ADB" wait-for-device
+          sleep 15
+          if ! kill -0 $! 2>/dev/null; then echo "FAIL: emulator exited during start"; tail -80 /tmp/emulator.log; exit 1; fi
+          timeout 180 "$ADB" wait-for-device || { echo "FAIL: adb saw no device within 3 minutes"; tail -80 /tmp/emulator.log; exit 1; }
           BOOTED=""
           for i in $(seq 1 72); do
             BOOTED=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')
             [ "$BOOTED" = "1" ] && break
             sleep 5
           done
-          [ "$BOOTED" = "1" ] || { echo "FAIL: emulator did not boot in 6 minutes"; tail -50 /tmp/emulator.log; exit 1; }
+          [ "$BOOTED" = "1" ] || { echo "FAIL: emulator did not boot"; tail -80 /tmp/emulator.log; "$ADB" devices; exit 1; }
           echo "emulator booted"
 
       - name: Run runtime gate test
