@@ -12,6 +12,12 @@
 # - Preflight only asserts what cannot be installed later (java, kvm,
 #   curl, unzip). SDK tools are verified AFTER their install step.
 # - The APK is built BEFORE the SDK bootstrap downloads (~1.5 GB).
+#
+# Run 4 postmortem: the ubuntu-latest image now defaults to JDK 25, and
+# Gradle 8.5 cannot parse class file major version 69, so `assembleDebug`
+# died in 7s ("Unsupported class file major version 69"). The workflow now
+# pins the runner's JDK 17 (JAVA_HOME_17_X64) before anything runs, and
+# preflight rejects a JVM outside 17-21 instead of accepting any JVM >= 17.
 name: wird-runtime-test
 on: [workflow_dispatch]
 
@@ -33,6 +39,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      - name: Pin JDK 17
+        run: |
+          set -e
+          if [ -z "${JAVA_HOME_17_X64:-}" ] || [ ! -x "$JAVA_HOME_17_X64/bin/java" ]; then
+            echo "FAIL: runner has no JDK 17 at JAVA_HOME_17_X64"
+            exit 1
+          fi
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          echo "pinned java: $("$JAVA_HOME_17_X64/bin/java" -version 2>&1 | head -1)"
+
       - name: Unpack source
         run: |
           tar xzf 2-wird-src.tar.gz --exclude='./.github' --exclude='.github'
@@ -45,7 +62,10 @@ jobs:
           set -e
           JAVA_MAJOR=$(java -version 2>&1 | head -1 | grep -oE '"[0-9]+' | tr -d '"')
           echo "java major: $JAVA_MAJOR"
-          [ "${JAVA_MAJOR:-0}" -ge 17 ] || { echo "PREFLIGHT FAIL: need Java 17+"; exit 1; }
+          if [ "${JAVA_MAJOR:-0}" -lt 17 ] || [ "${JAVA_MAJOR:-0}" -gt 21 ]; then
+            echo "PREFLIGHT FAIL: need Java 17-21 for Gradle 8.5 / AGP 8.1.4 (got $JAVA_MAJOR)"
+            exit 1
+          fi
           command -v curl >/dev/null || { echo "PREFLIGHT FAIL: curl missing"; exit 1; }
           command -v unzip >/dev/null || { echo "PREFLIGHT FAIL: unzip missing"; exit 1; }
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -110,5 +130,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wird-runtime-evidence
-          path: /tmp/wird-shots/
+          path: |
+            /tmp/wird-shots/
+            app/build/outputs/apk/debug/app-debug.apk
           retention-days: 5
