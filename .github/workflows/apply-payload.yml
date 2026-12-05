@@ -1,0 +1,63 @@
+# Applies a base64 gzip-tar payload to the Wird source tarball and commits it.
+#
+# The repository's build input is 2-wird-src.tar.gz (the app source as delivered
+# by the original owner). A browser-only maintainer session cannot rewrite a
+# tarball, so this workflow takes the changed files as a workflow_dispatch input,
+# applies them inside the extracted tree, re-creates the tarball, and commits.
+#
+# inputs:
+#   payload - base64 of a gzipped tar whose paths are relative to the source
+#             tree root (e.g. app/src/main/java/com/abdalhady/wird/WirdState.java)
+#   delete  - optional newline-separated repo paths to remove (e.g. src-b64.txt)
+name: apply-payload
+
+on:
+  workflow_dispatch:
+    inputs:
+      payload:
+        description: "base64 of a gzipped tar, paths relative to the source root"
+        required: true
+      delete:
+        description: "repo paths to delete, one per line (optional)"
+        required: false
+        default: ""
+      message:
+        description: "commit message"
+        required: false
+        default: "src: apply payload"
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Apply payload
+        env:
+          PAYLOAD: ${{ inputs.payload }}
+          DELETE: ${{ inputs.delete }}
+          MESSAGE: ${{ inputs.message }}
+        run: |
+          set -e
+          rm -rf /tmp/src && mkdir -p /tmp/src
+          tar xzf 2-wird-src.tar.gz -C /tmp/src
+          printf '%s' "$PAYLOAD" | base64 -d > /tmp/payload.tar.gz
+          tar tzf /tmp/payload.tar.gz | sed 's/^/payload: /'
+          tar xzf /tmp/payload.tar.gz -C /tmp/src
+          tar czf 2-wird-src.tar.gz -C /tmp/src --transform 's|^\./||' .
+          if [ -n "$DELETE" ]; then
+            printf '%s\n' "$DELETE" | while read -r p; do
+              [ -n "$p" ] && rm -f "$p" && echo "deleted: $p"
+            done
+          fi
+          git config user.name "instinct-maintainer"
+          git config user.email "instinct-maintainer@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "nothing changed"; exit 0; fi
+          git commit -m "$MESSAGE"
+          git push
