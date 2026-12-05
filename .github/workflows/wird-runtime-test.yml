@@ -61,6 +61,27 @@ jobs:
           # the gate test ships inside the source tarball (ci/emulator-test.sh)
           chmod +x gradlew ci/emulator-test.sh
           ls -l gradlew ci/emulator-test.sh
+          echo "== source tree (repo root after unpack) =="
+          ls -la
+          find . -path ./.git -prune -o -type f -print | sort | head -300
+          echo "== tarball entries =="
+          tar tzf 2-wird-src.tar.gz | sort | head -300
+
+      - name: Signing key from secrets
+        env:
+          KS_B64: ${{ secrets.WIRD_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.WIRD_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.WIRD_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.WIRD_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -z "$KS_B64" ]; then echo "FAIL: WIRD_KEYSTORE_B64 secret is empty"; exit 1; fi
+          umask 077
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/wird-release.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$RUNNER_TEMP/wird-release.jks" "$KS_PASS" "${KEY_ALIAS:-wird}" "${KEY_PASS:-$KS_PASS}" > keystore.properties
+          chmod 600 keystore.properties "$RUNNER_TEMP/wird-release.jks"
+          echo "signing key staged: $(stat -c %s "$RUNNER_TEMP/wird-release.jks") bytes"
 
       - name: Preflight (host requirements only)
         run: |
@@ -94,6 +115,12 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           ./gradlew assembleDebug --no-daemon
+          BT=$(ls -d /usr/local/lib/android/sdk/build-tools/* | sort -V | tail -1)
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          "$BT/apksigner" verify --print-certs "$APK" | head -8
+          ls -l "$APK"
+          rm -f keystore.properties "$RUNNER_TEMP/wird-release.jks"
+          echo "signing material removed after build"
 
       - name: Bootstrap user-writable Android SDK
         run: |
@@ -244,3 +271,4 @@ jobs:
             [ -f "$f" ] && gh release upload "$TAG" "$f" --clobber || true
           done
           gh release view "$TAG" --json assets --jq '.assets[].name' || true
+
