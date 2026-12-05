@@ -21,6 +21,10 @@ on:
         description: "repo paths to delete, one per line (optional)"
         required: false
         default: ""
+      src_delete:
+        description: "paths inside the source tarball to delete, space separated (optional)"
+        required: false
+        default: ""
       message:
         description: "commit message"
         required: false
@@ -41,11 +45,15 @@ jobs:
         env:
           PAYLOAD: ${{ inputs.payload }}
           DELETE: ${{ inputs.delete }}
+          SRC_DELETE: ${{ inputs.src_delete }}
           MESSAGE: ${{ inputs.message }}
         run: |
           set -e
           rm -rf /tmp/src && mkdir -p /tmp/src
           tar xzf 2-wird-src.tar.gz -C /tmp/src
+          if [ -n "$SRC_DELETE" ]; then
+            for p in $SRC_DELETE; do rm -rf "/tmp/src/$p" && echo "src deleted: $p"; done
+          fi
           printf '%s' "$PAYLOAD" | base64 -d > /tmp/payload.tar.gz
           tar tzf /tmp/payload.tar.gz | sed 's/^/payload: /'
           tar xzf /tmp/payload.tar.gz -C /tmp/src
