@@ -1,0 +1,26 @@
+# Temporary helper: dumps the source tarball as base64 text so it can be read
+# without binary transfer. Removed once the source is extracted locally.
+name: dump-src
+on: [workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Dump tarball as base64
+        run: |
+          set -e
+          base64 -w0 2-wird-src.tar.gz > src-b64.txt
+          ls -l 2-wird-src.tar.gz src-b64.txt
+      - name: Commit the dump
+        run: |
+          set -e
+          git config user.name "wird-ci"
+          git config user.email "actions@users.noreply.github.com"
+          git add src-b64.txt
+          git commit -m "ci: temporary base64 dump of the source tarball"
+          git push
