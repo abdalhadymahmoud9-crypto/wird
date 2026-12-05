@@ -75,7 +75,18 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
 
       - name: Build APK (before any large download)
-        run: ./gradlew assembleDebug --no-daemon
+        env:
+          ANDROID_HOME: /usr/local/lib/android/sdk
+          ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+          ANDROID_USER_HOME: ${{ github.workspace }}/.android
+          ANDROID_SDK_HOME: ${{ github.workspace }}/.android
+        run: |
+          set -e
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/platforms" || true
+          mkdir -p "$ANDROID_USER_HOME"
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
       - name: Bootstrap user-writable Android SDK
         run: |
