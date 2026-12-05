@@ -78,15 +78,16 @@ jobs:
         env:
           ANDROID_HOME: /usr/local/lib/android/sdk
           ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-          ANDROID_USER_HOME: ${{ github.workspace }}/.android
-          ANDROID_SDK_HOME: ${{ github.workspace }}/.android
         run: |
           set -e
+          # AGP refuses to start when ANDROID_USER_HOME / ANDROID_SDK_HOME disagree
+          # (run 6: "Several environment variables ... contain different paths to
+          # the Android Preferences folder"). The emulator steps below need those
+          # vars, the build does not, so drop them for the build only.
+          unset ANDROID_USER_HOME ANDROID_SDK_HOME ANDROID_EMULATOR_HOME ANDROID_AVD_HOME
           echo "ANDROID_HOME=$ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms" || true
-          mkdir -p "$ANDROID_USER_HOME"
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon
 
       - name: Bootstrap user-writable Android SDK
         run: |
