@@ -58,7 +58,7 @@ jobs:
       - name: Unpack source
         run: |
           tar xzf 2-wird-src.tar.gz --exclude='./.github' --exclude='.github'
-          cp overlay/emulator-test.sh ci/emulator-test.sh
+          # the gate test ships inside the source tarball (ci/emulator-test.sh)
           chmod +x gradlew ci/emulator-test.sh
           ls -l gradlew ci/emulator-test.sh
 
