@@ -51,9 +51,7 @@ jobs:
           tar xzf /tmp/payload.tar.gz -C /tmp/src
           tar czf 2-wird-src.tar.gz -C /tmp/src --transform 's|^\./||' .
           if [ -n "$DELETE" ]; then
-            printf '%s\n' "$DELETE" | while read -r p; do
-              [ -n "$p" ] && rm -f "$p" && echo "deleted: $p"
-            done
+            for p in $DELETE; do rm -f "$p" && echo "deleted: $p"; done   # the dispatch UI collapses newlines to spaces
           fi
           git config user.name "instinct-maintainer"
           git config user.email "instinct-maintainer@users.noreply.github.com"
