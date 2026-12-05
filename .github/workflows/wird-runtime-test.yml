@@ -15,9 +15,14 @@
 #
 # Run 4 postmortem: the ubuntu-latest image now defaults to JDK 25, and
 # Gradle 8.5 cannot parse class file major version 69, so `assembleDebug`
-# died in 7s ("Unsupported class file major version 69"). The workflow now
-# pins the runner's JDK 17 (JAVA_HOME_17_X64) before anything runs, and
-# preflight rejects a JVM outside 17-21 instead of accepting any JVM >= 17.
+# died in 7s. The workflow pins the runner's JDK 17 (JAVA_HOME_17_X64).
+#
+# Run 8 postmortem: avdmanager (cmdline-tools 12.0) exits 1 with
+# "Error: AVD not created." followed by a bare "null" (an NPE inside the
+# tool) after it auto-selects the x86_64 ABI. The AVD is therefore written
+# directly: wird.ini + wird.avd/config.ini are a stable on-disk format and
+# the emulator resolves them from ANDROID_AVD_HOME. `emulator -list-avds`
+# proves the emulator itself sees the AVD before boot is attempted.
 name: wird-runtime-test
 on: [workflow_dispatch]
 
@@ -113,12 +118,47 @@ jobs:
           ANDROID_HOME: ${{ env.USER_SDK }}
           ANDROID_SDK_ROOT: ${{ env.USER_SDK }}
         run: |
-          DEVICE=pixel_6
-          "$USER_SDK/cmdline-tools/latest/bin/avdmanager" list device | grep -q '"pixel_6"' || DEVICE=pixel
-          echo "using device profile: $DEVICE"
-          echo no | "$USER_SDK/cmdline-tools/latest/bin/avdmanager" create avd -n wird -k "system-images;android-34;google_apis;x86_64" -d "$DEVICE" -f
-          ls -la "$ANDROID_AVD_HOME"
-          [ -f "$ANDROID_AVD_HOME/wird.ini" ] && [ -d "$ANDROID_AVD_HOME/wird.avd" ] || { echo "FAIL: AVD not created in expected ANDROID_AVD_HOME"; exit 1; }
+          set -e
+          AVD="$ANDROID_AVD_HOME/wird.avd"
+          mkdir -p "$AVD"
+          cat > "$ANDROID_AVD_HOME/wird.ini" <<INI
+          avd.ini.encoding=UTF-8
+          path=$AVD
+          path.rel=avd/wird.avd
+          target=android-34
+          INI
+          cat > "$AVD/config.ini" <<INI
+          AvdId=wird
+          avd.ini.displayname=wird
+          avd.ini.encoding=UTF-8
+          abi.type=x86_64
+          hw.cpu.arch=x86_64
+          hw.cpu.ncore=4
+          hw.ramSize=2048
+          vm.heapSize=256
+          disk.dataPartition.size=4096M
+          hw.lcd.density=420
+          hw.lcd.width=1080
+          hw.lcd.height=2340
+          hw.keyboard=yes
+          hw.mainKeys=no
+          hw.gpu.enabled=yes
+          hw.gpu.mode=swiftshader_indirect
+          hw.audioInput=no
+          hw.audioOutput=no
+          image.sysdir.1=system-images/android-34/google_apis/x86_64/
+          tag.id=google_apis
+          tag.display=Google APIs
+          PlayStore.enabled=false
+          fastboot.forceColdBoot=yes
+          showDeviceFrame=no
+          hw.device.name=pixel_6
+          hw.device.manufacturer=Google
+          INI
+          echo "--- $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"
+          echo "--- emulator -list-avds"
+          "$USER_SDK/emulator/emulator" -list-avds
+          "$USER_SDK/emulator/emulator" -list-avds | grep -qx wird || { echo "FAIL: emulator does not see AVD 'wird'"; exit 1; }
 
       - name: Boot emulator
         env:
@@ -138,7 +178,14 @@ jobs:
           echo "emulator booted"
 
       - name: Run runtime gate test
-        run: ADB="$USER_SDK/platform-tools/adb" bash ci/emulator-test.sh
+        run: |
+          set -e
+          export PATH="$USER_SDK/platform-tools:$PATH"
+          command -v adb >/dev/null || { echo "FAIL: adb not on PATH"; exit 1; }
+          if ! command -v convert >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq imagemagick
+          fi
+          bash ci/emulator-test.sh
 
       - name: Emulator log on failure
         if: failure()
