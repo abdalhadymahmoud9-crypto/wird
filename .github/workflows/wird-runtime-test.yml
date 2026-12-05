@@ -155,6 +155,11 @@ jobs:
           showDeviceFrame=no
           hw.device.name=pixel_6
           hw.device.manufacturer=Google
+          hw.ramSize=4096
+          hw.lcd.width=720
+          hw.lcd.height=1280
+          hw.lcd.density=320
+          vm.heapSize=512
           INI
           echo "--- $ANDROID_AVD_HOME"; ls -la "$ANDROID_AVD_HOME"
           echo "--- emulator -list-avds"
@@ -167,7 +172,7 @@ jobs:
           ANDROID_SDK_ROOT: ${{ env.USER_SDK }}
         run: |
           sudo chmod 666 /dev/kvm || true
-          nohup "$USER_SDK/emulator/emulator" -avd wird -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader_indirect -accel on > /tmp/emulator.log 2>&1 &
+          nohup "$USER_SDK/emulator/emulator" -avd wird -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader_indirect -accel on -memory 4096 -cores 4 > /tmp/emulator.log 2>&1 &
           ADB="$USER_SDK/platform-tools/adb"
           sleep 15
           if ! kill -0 $! 2>/dev/null; then echo "FAIL: emulator exited during start"; tail -80 /tmp/emulator.log; exit 1; fi
@@ -180,6 +185,25 @@ jobs:
           done
           [ "$BOOTED" = "1" ] || { echo "FAIL: emulator did not boot"; tail -80 /tmp/emulator.log; "$ADB" devices; exit 1; }
           echo "emulator booted"
+          # A headless swiftshader emulator boots slowly: SystemUI raised an ANR
+          # dialog in run #17 and stole focus, so every UI dump was empty. Kill the
+          # animations, drop the one heavy Google app, and wait for a real launcher
+          # window before the test touches the app.
+          "$ADB" shell settings put global window_animation_scale 0 || true
+          "$ADB" shell settings put global transition_animation_scale 0 || true
+          "$ADB" shell settings put global animator_duration_scale 0 || true
+          "$ADB" shell svc power stayon true || true
+          "$ADB" shell pm disable-user --user 0 com.google.android.gm >/dev/null 2>&1 || true
+          READY=""
+          for i in $(seq 1 90); do
+            F=$("$ADB" shell dumpsys window 2>/dev/null | grep -m1 mCurrentFocus || true)
+            case "$F" in
+              *"Not Responding"*) echo "settle: ANR dialog, dismissing: $F"; "$ADB" shell input keyevent KEYCODE_BACK; sleep 2; continue ;;
+              *auncher*) echo "settle: launcher ready: $F"; READY=1; break ;;
+            esac
+            sleep 2
+          done
+          [ -n "$READY" ] || echo "WARN: launcher never took focus"
 
       - name: Run runtime gate test
         run: |
